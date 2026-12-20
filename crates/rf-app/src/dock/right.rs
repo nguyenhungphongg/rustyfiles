@@ -540,7 +540,7 @@ impl RightIsland {
                 .background_executor()
                 .spawn(async move {
                     use rf_win::inputlang as il;
-                    let tools = il::methods_of(&il::layouts(), &il::ime_tools(), il::layout_name);
+                    let tools = il::methods_of(&il::layouts(), &il::input_tools(), il::layout_name);
                     let active = il::of_foreground().and_then(|(_, layout)| il::active_method(&tools, layout));
                     // (each IME's own icon, read from its file, for its row; a keyboard layout has none)
                     let icons: Vec<_> = tools
@@ -661,7 +661,7 @@ impl RightIsland {
                     Status::ImeMode if self.ime_off() => crate::t!("IME devre dışı").to_string(),
                     Status::ImeMode => self.lang.mode.map_or_else(|| self.lang.ime.clone(), |m| super::island_menu::mode_name(m).to_string()),
                     // (the input language with an IME: the IME in use by its name, when it can be told)
-                    Status::Language if self.lang.ime_layout => self.lang.tool.as_ref().map_or_else(|| super::status_card::name(s).to_string(), |t| t.name.clone()),
+                    Status::Language if self.lang.ime_layout || self.lang.tool.is_some() => self.lang.tool.as_ref().map_or_else(|| super::status_card::name(s).to_string(), |t| t.name.clone()),
                     _ => super::status_card::name(s).to_string(),
                 },
             ),
@@ -1192,6 +1192,8 @@ impl Render for RightIsland {
                     Status::Security => icon_button("dock-security", L::ShieldCheck, pal, k).into_any_element(),
                     // (as Windows' taskbar: the IME in use by its icon while the window in front types through one, else the language)
                     Status::Language if self.lang.ime_layout => ime_button(self.lang_icon(), pal, k),
+                    // (and a text service of a language without an IME, as OpenKey on English, once its icon is read)
+                    Status::Language if self.lang_icon().is_some() => ime_button(self.lang_icon(), pal, k),
                     Status::Language => lang_button("dock-language", &self.lang.code, pal, k),
                     // (nothing to type in: a cross drawn as the other symbols are, as Windows' taskbar draws its own, not the letter)
                     Status::ImeMode if self.ime_off() => icon_button("dock-ime-mode", L::X, pal, k).into_any_element(),
