@@ -391,7 +391,13 @@ impl<F: KeyFeed> KeyService<F> {
             }
             return Beat::Reinstalled(Why::Pause);
         }
-        let actual = read_tracked(self.probe.as_ref());
+        let mut actual = read_tracked(self.probe.as_ref());
+        // An Alt press another program's hook took (PowerToys' Grab And Move) is never down on the keyboard, though the user holds it:
+        // the hook, which saw it, is believed, or the switcher closed after half a second and the hook was installed again and again
+        // until the layer gave up. (Not when a window the hook gets no keys from is in front: there a release can be missed.)
+        if !actual.alt && shared.alt_absorbed() && shared.believed().alt && !self.probe.front_out_of_reach() {
+            actual.alt = true;
+        }
         self.watch_chord(&shared, actual);
         // the fourth check: keys the canary heard that the layer's own hook was not called for (read the canary first: an event
         // landing between the two reads then counts for the hook but not for the canary, which is the direction that cannot lie)
@@ -486,6 +492,7 @@ impl<F: KeyFeed> KeyService<F> {
         let (lalt, ralt) = (self.probe.down(VK_LMENU), self.probe.down(VK_RMENU));
         let mut layer = KeyLayer::new(shared.clone(), self.mask.clone(), l, r).with_alt_held(lalt, ralt).with_probe(self.probe.clone());
         shared.set_chord_held(false);
+        shared.set_alt_absorbed(false);
         let _ = shared.take_reset();
         let _ = shared.take_forget_alt();
         shared.set_believed(Tracked { win: l || r, alt: lalt || ralt });
@@ -862,6 +869,27 @@ mod tests {
         assert_eq!(got.last(), Some(&Posted::Lost), "{got:?}");
         // the chord is over without waiting for the interface: the arrow now passes
         assert!(!r.svc.feed_mut().push_raw(0x25, 0x4B, LLKHF_ALTDOWN, true));
+    }
+
+    #[test]
+    fn an_alt_press_another_hook_took_keeps_the_switcher_open_until_the_hook_sees_its_release() {
+        // PowerToys' Grab And Move with "absorb Alt": the hook sees Alt go down, the keyboard's state never does
+        let mut r = rig();
+        r.svc.set_wanted(false, true).unwrap();
+        r.svc.heartbeat(false);
+        r.svc.feed_mut().push_raw(VK_LMENU, 0x38, LLKHF_ALTDOWN, true);
+        assert!(r.svc.feed_mut().push_raw(VK_TAB, 0x0F, LLKHF_ALTDOWN, true), "opens");
+        r.svc.feed_mut().push_raw(VK_TAB, 0x0F, LLKHF_ALTDOWN, false);
+        assert_eq!(wait_for(&r.got, 1).len(), 1);
+        for t in [1_300u64, 1_550, 1_800, 2_050, 2_300, 2_550] {
+            r.clock.set(t);
+            assert_eq!(r.svc.heartbeat(false), Beat::Fine, "no reinstall at {t}");
+        }
+        assert_eq!(wait_for(&r.got, 2).len(), 1, "still open: {:?}", r.got.lock());
+        // the hook sees Alt let go: the switcher chooses
+        r.svc.feed_mut().push_raw(VK_LMENU, 0x38, 0, false);
+        let got = wait_for(&r.got, 2);
+        assert!(matches!(got.last(), Some(Posted::Chord { effect: crate::switcher::chord::Effect::Choose, .. })), "{got:?}");
     }
 
     #[test]

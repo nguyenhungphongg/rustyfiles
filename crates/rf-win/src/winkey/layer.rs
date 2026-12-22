@@ -380,6 +380,7 @@ impl KeyLayer {
             let r = self.chord.feed(input);
             if input.key == Key::Alt && !input.injected {
                 self.given_up = false;
+                self.shared.set_alt_absorbed(false);
             }
             if r.mask_alt {
                 self.send_mask(log_only);
@@ -394,6 +395,12 @@ impl KeyLayer {
             if let Some(e) = r.effect {
                 if matches!(e, Effect::Open { .. }) {
                     self.seq = self.shared.next_seq();
+                    // By the time a key comes, the keyboard's state has taken the keys before it: Alt seen down by the hook and up
+                    // there means a hook after ours took the press (see `Shared::alt_absorbed`)
+                    if let Some(p) = &self.probe {
+                        let seen = self.held.lalt || self.held.ralt;
+                        self.shared.set_alt_absorbed(seen && !p.down(VK_LMENU) && !p.down(VK_RMENU));
+                    }
                 }
                 self.post_effect(e);
             }
