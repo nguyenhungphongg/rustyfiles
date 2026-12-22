@@ -121,6 +121,10 @@ pub struct Shared {
     /// The chord is open as a HELD one (the layer believes Alt is down and a switcher is up): written by the callback after each
     /// event, read at the beats, which compare it with the keyboard's own state of Alt.
     chord_held: AtomicBool,
+    /// The held chord's Alt press reached the hook but not the keyboard's state: another program's hook after ours took it (PowerToys'
+    /// Grab And Move with "absorb Alt", which sends it again later). The keyboard then says Alt is up for the whole hold, and only
+    /// the hook can tell when it is let go. Read by the heartbeat (`service.rs`).
+    alt_absorbed: AtomicBool,
     /// Masks the system refused (the key could not be sent).
     mask_failed: AtomicU32,
     /// How many events the layer's own hook has been called for, across the layer's lifetime: counted by the callback, read against
@@ -152,6 +156,7 @@ impl Shared {
             believed: AtomicU8::new(0),
             forget_alt: AtomicBool::new(false),
             chord_held: AtomicBool::new(false),
+            alt_absorbed: AtomicBool::new(false),
             mask_failed: AtomicU32::new(0),
             hook_events: AtomicU64::new(0),
             queue: Queue::new(),
@@ -218,6 +223,14 @@ impl Shared {
     /// Whether the chord is open as a held one, as the callback last left it.
     pub fn chord_held(&self) -> bool {
         self.chord_held.load(Ordering::Relaxed)
+    }
+
+    pub fn alt_absorbed(&self) -> bool {
+        self.alt_absorbed.load(Ordering::Relaxed)
+    }
+
+    pub fn set_alt_absorbed(&self, absorbed: bool) {
+        self.alt_absorbed.store(absorbed, Ordering::Relaxed);
     }
 
     pub fn believed(&self) -> Tracked {
