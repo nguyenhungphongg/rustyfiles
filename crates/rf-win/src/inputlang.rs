@@ -180,12 +180,16 @@ pub struct ImeTool {
 /// layout. Another language's text services (a Vietnamese one added to English, as OpenKey and EVKey are) come after its layouts:
 /// without them the list offered only the plain keyboard, and choosing it turned the text service off. `name_of` names a layout
 /// ([`layout_name`]). Pure.
-pub fn methods_of(layouts: &[isize], tools: &[ImeTool], name_of: impl Fn(isize) -> String) -> Vec<ImeTool> {
+///
+/// `keyboards` are the languages with a plain keyboard turned on ([`keyboard_langs`]). A text service types on a layout of its
+/// language, so Windows keeps that layout loaded, and in `layouts`, after the user removed it and left only the text service: it is
+/// not an input method then, and Windows' own list does not have it.
+pub fn methods_of(layouts: &[isize], tools: &[ImeTool], keyboards: &[u16], name_of: impl Fn(isize) -> String) -> Vec<ImeTool> {
     let mut out: Vec<ImeTool> = Vec::new();
     for &layout in layouts {
         let lang = lang_id(layout);
         let its: Vec<&ImeTool> = tools.iter().filter(|t| t.lang == lang).collect();
-        if its.is_empty() || !is_ime_language(layout) {
+        if its.is_empty() || (!is_ime_language(layout) && keyboards.contains(&lang)) {
             // (after the language's other layouts, before its text services)
             let at = out.iter().position(|m| m.layout == 0 && m.lang == lang).unwrap_or(out.len());
             out.insert(at, ImeTool { name: name_of(layout), clsid: String::new(), profile: String::new(), lang, icon: None, layout });
@@ -326,6 +330,25 @@ pub fn parse_profile_entry(entry: &str) -> Option<(u16, String, String)> {
     (is_id(clsid) && is_id(profile)).then(|| (lang, clsid.to_string(), profile.to_string()))
 }
 
+/// The languages the user has a plain keyboard turned on for, by the same list as [`input_tools`]. Registry reads: call it off the
+/// interface thread.
+pub fn keyboard_langs() -> Vec<u16> {
+    let Ok(profiles) = windows_registry::CURRENT_USER.open(r"Control Panel\International\User Profile") else { return Vec::new() };
+    let mut langs = Vec::new();
+    for tag in profiles.keys().into_iter().flatten() {
+        let Ok(key) = profiles.open(&tag) else { continue };
+        langs.extend(key.values().into_iter().flatten().filter_map(|(name, _)| parse_keyboard_entry(&name)));
+    }
+    langs
+}
+
+/// "0409:00000409" → the language; `None` for a text service ("0411:{...}{...}") or anything else. Pure.
+pub fn parse_keyboard_entry(entry: &str) -> Option<u16> {
+    let (lang, layout) = entry.split_once(':')?;
+    let hex = |s: &str, len: usize| s.len() == len && s.chars().all(|c| c.is_ascii_hexdigit());
+    (hex(lang, 4) && hex(layout, 8)).then(|| u16::from_str_radix(lang, 16).ok())?
+}
+
 /// Which of the user's IMEs is in use now: the session's ([`session_profile`]). `None` when it cannot be told: a keyboard layout
 /// without an IME is in use, the session's IME is not read yet, or the user lets each app window keep its own input method.
 ///
@@ -412,21 +435,21 @@ fn watch_session_profile(tell: impl Fn(Option<(String, String)>)) -> windows::co
     }
 }
 
-/// The user's text services ([`input_tools`]), read again at most every few seconds (the island reads the one in use a few times a
-/// second).
-pub fn input_tools_cached() -> Vec<ImeTool> {
+/// The user's text services ([`input_tools`]) and the languages with a plain keyboard ([`keyboard_langs`]), read again at most every
+/// few seconds (the island reads the one in use a few times a second).
+pub fn input_tools_cached() -> (Vec<ImeTool>, Vec<u16>) {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, Vec<ImeTool>)>> = Mutex::new(None);
+    static CACHE: Mutex<Option<(Instant, (Vec<ImeTool>, Vec<u16>))>> = Mutex::new(None);
     let mut c = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((at, tools)) = c.as_ref()
+    if let Some((at, read)) = c.as_ref()
         && at.elapsed() < Duration::from_secs(10)
     {
-        return tools.clone();
+        return read.clone();
     }
-    let tools = input_tools();
-    *c = Some((Instant::now(), tools.clone()));
-    tools
+    let read = (input_tools(), keyboard_langs());
+    *c = Some((Instant::now(), read.clone()));
+    read
 }
 
 /// The helper process's argument: `rustyfiles.exe --ime-settings <text service> <language, hex> <profile>`.
@@ -702,7 +725,8 @@ impl Current {
 pub fn current() -> Current {
     let list = layouts();
     let has_ime = list.iter().any(|l| is_ime_language(*l));
-    let all = methods_of(&list, &input_tools_cached(), |_| String::new());
+    let (tools, keyboards) = input_tools_cached();
+    let all = methods_of(&list, &tools, &keyboards, |_| String::new());
     let methods = all.len();
     let mut now = Current { layouts: list.len(), methods, has_ime, ..Default::default() };
     let front = if now.shown() { of_foreground() } else { None };
@@ -746,17 +770,18 @@ mod tests {
         let tools = [ime("Mozkey", 0x0411), ime("Google", 0x0411), ime("Korean", 0x0412)];
         let names = |l: &[ImeTool]| l.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
         let named = |l: isize| format!("{l:x}");
+        let on = [0x0409, 0x0411, 0x041F];
         // (Windows 11's own list with the four Japanese IMEs and US English: the IMEs, then "ENG")
-        assert_eq!(names(&methods_of(&[ja, en], &tools, named)), ["Mozkey", "Google", "4090409"]);
-        assert_eq!(names(&methods_of(&[tr, ja], &tools, named)), ["41f041f", "Mozkey", "Google"]);
+        assert_eq!(names(&methods_of(&[ja, en], &tools, &on, named)), ["Mozkey", "Google", "4090409"]);
+        assert_eq!(names(&methods_of(&[tr, ja], &tools, &on, named)), ["41f041f", "Mozkey", "Google"]);
         // (without an IME, as before the IMEs were listed: one row a layout, so two layouts are two input methods and the button shows)
-        assert_eq!(names(&methods_of(&[tr, en], &[], named)), ["41f041f", "4090409"]);
-        assert_eq!(methods_of(&[tr, en], &tools, named).len(), 2, "IMEs of languages the user has no layout of are not counted");
-        assert_eq!(methods_of(&[tr], &tools, named).len(), 1, "one layout: nothing to switch to");
-        assert_eq!(methods_of(&[ja], &tools, named).len(), 2, "two IMEs of one language: something to switch to");
-        assert_eq!(names(&methods_of(&[ja], &[], named)), ["4110411"], "no IME read: the layout stands for its language");
-        assert_eq!(names(&methods_of(&[ja, 0xE001_0411_u32 as isize], &tools, named)), ["Mozkey", "Google"], "a language's IMEs once");
-        let list = methods_of(&[ja, en], &tools, named);
+        assert_eq!(names(&methods_of(&[tr, en], &[], &on, named)), ["41f041f", "4090409"]);
+        assert_eq!(methods_of(&[tr, en], &tools, &on, named).len(), 2, "IMEs of languages the user has no layout of are not counted");
+        assert_eq!(methods_of(&[tr], &tools, &on, named).len(), 1, "one layout: nothing to switch to");
+        assert_eq!(methods_of(&[ja], &tools, &on, named).len(), 2, "two IMEs of one language: something to switch to");
+        assert_eq!(names(&methods_of(&[ja], &[], &on, named)), ["4110411"], "no IME read: the layout stands for its language");
+        assert_eq!(names(&methods_of(&[ja, 0xE001_0411_u32 as isize], &tools, &on, named)), ["Mozkey", "Google"], "a language's IMEs once");
+        let list = methods_of(&[ja, en], &tools, &on, named);
         assert_eq!((list[2].layout, list[0].layout), (en, 0));
         assert_eq!(active_method(&list, en), Some(2), "a keyboard in front: its own row");
         assert_eq!(active_method(&list, tr), None);
@@ -768,10 +793,11 @@ mod tests {
         let tool = |name: &str, lang: u16| ImeTool { name: name.into(), clsid: format!("{{{name}}}"), profile: "{P}".into(), lang, icon: None, layout: 0 };
         let tools = [tool("OpenKey", 0x0409), tool("Microsoft IME", 0x0411)];
         let named = |l: isize| format!("{l:x}");
-        let list = methods_of(&[en, ja], &tools, named);
+        let on = [0x0409, 0x0411, 0x041F];
+        let list = methods_of(&[en, ja], &tools, &on, named);
         assert_eq!(list.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["4090409", "OpenKey", "Microsoft IME"]);
-        assert_eq!(methods_of(&[en], &tools, named).len(), 2, "one layout and its text service: something to switch to");
-        let two = methods_of(&[en, dvorak], &tools, named);
+        assert_eq!(methods_of(&[en], &tools, &on, named).len(), 2, "one layout and its text service: something to switch to");
+        let two = methods_of(&[en, dvorak], &tools, &on, named);
         assert_eq!(two.iter().map(|m| m.layout).collect::<Vec<_>>(), [en, dvorak, 0], "the layouts first, the text service once");
 
         let of = |name: &str| Some(Some((format!("{{{}}}", name.to_lowercase()), "{p}".to_string())));
@@ -779,7 +805,28 @@ mod tests {
         assert_eq!(method_in_use(&list, en, Some(None)), Some(0), "the plain keyboard");
         assert_eq!(method_in_use(&list, en, of("Microsoft IME")), Some(0), "another language's is not this window's");
         assert_eq!(method_in_use(&list, en, None), None, "not known: nothing is ticked");
-        assert_eq!(method_in_use(&methods_of(&[en], &[], named), en, None), Some(0), "no text service: the layout tells it");
+        assert_eq!(method_in_use(&methods_of(&[en], &[], &on, named), en, None), Some(0), "no text service: the layout tells it");
+    }
+
+    /// OpenKey's "hide the US keyboard": English keeps only the text service, and Windows still reports the layout under it.
+    #[test]
+    fn a_layout_the_user_removed_is_not_an_input_method() {
+        let (en, ja) = (0x0409_0409, 0x0411_0411);
+        let tool = |name: &str, lang: u16| ImeTool { name: name.into(), clsid: format!("{{{name}}}"), profile: "{P}".into(), lang, icon: None, layout: 0 };
+        let tools = [tool("OpenKey", 0x0409), tool("Microsoft IME", 0x0411)];
+        let list = methods_of(&[en, ja], &tools, &[], |l| format!("{l:x}"));
+        assert_eq!(list.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["OpenKey", "Microsoft IME"]);
+        assert_eq!(method_in_use(&list, en, Some(Some(("{openkey}".into(), "{p}".into())))), Some(0));
+        assert_eq!(method_in_use(&list, en, Some(None)), None, "the hidden keyboard in use: no row to tick");
+        assert_eq!(methods_of(&[en], &[], &[], |_| String::new()).len(), 1, "without a text service the layout always stands");
+    }
+
+    #[test]
+    fn the_keyboard_entries_of_the_users_language_list() {
+        assert_eq!(parse_keyboard_entry("0409:00000409"), Some(0x0409));
+        assert_eq!(parse_keyboard_entry("042A:00000409"), Some(0x042A), "the US layout under Vietnamese is Vietnamese's");
+        assert_eq!(parse_keyboard_entry("0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}"), None);
+        assert_eq!(parse_keyboard_entry("CachedLanguageName"), None);
     }
 
     /// On the PC the tests run on: the list is read, every layout in it has a short name, and reading the indicator does not fail
@@ -910,7 +957,7 @@ mod manual {
     fn manual_list_the_input_methods() {
         let _ = super::session_profile();
         std::thread::sleep(std::time::Duration::from_secs(1));
-        let methods = super::methods_of(&super::layouts(), &super::input_tools(), super::layout_name);
+        let methods = super::methods_of(&super::layouts(), &super::input_tools(), &super::keyboard_langs(), super::layout_name);
         for &layout in &super::layouts() {
             let active = super::active_method(&methods, layout);
             println!("window in {layout:#x}:");

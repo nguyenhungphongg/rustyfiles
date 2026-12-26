@@ -540,7 +540,7 @@ impl RightIsland {
                 .background_executor()
                 .spawn(async move {
                     use rf_win::inputlang as il;
-                    let tools = il::methods_of(&il::layouts(), &il::input_tools(), il::layout_name);
+                    let tools = il::methods_of(&il::layouts(), &il::input_tools(), &il::keyboard_langs(), il::layout_name);
                     let active = il::of_foreground().and_then(|(_, layout)| il::active_method(&tools, layout));
                     // (each IME's own icon, read from its file, for its row; a keyboard layout has none)
                     let icons: Vec<_> = tools
