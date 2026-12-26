@@ -5300,6 +5300,9 @@ pub mod window {
     pub fn hand_foreground(_owner: isize) {}
     pub fn bring_to_front(_hwnd: isize) {}
     pub fn bring_to_front_quietly(_hwnd: isize) {}
+    pub fn keep_keyboard(_hwnd: isize) -> bool {
+        false
+    }
     pub fn is_foreground(_hwnd: isize) -> bool { true }
     pub fn screen_color(_hwnd: isize, _x: i32, _y0: i32, _y1: i32) -> Option<[u8; 3]> { None }
     pub fn describe(_hwnd: isize) -> String { String::new() }

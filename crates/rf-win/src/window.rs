@@ -334,6 +334,7 @@ fn bring_to_front_inner(hwnd: isize, alt_tap: bool) {
         let h = HWND(hwnd as *mut _);
         let _ = ShowWindow(h, SW_SHOW);
         if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h {
+            keep_keyboard(hwnd);
             return;
         }
         let front = GetForegroundWindow();
@@ -367,6 +368,41 @@ fn bring_to_front_inner(hwnd: isize, alt_tap: bool) {
             }
         }
     }
+}
+
+/// Whether a window that should have the keyboard has to ask for it: it is in front, and no window of its thread has the focus. Pure.
+fn needs_keyboard(in_front: bool, thread_has_focus: bool) -> bool {
+    in_front && !thread_has_focus
+}
+
+/// Gives the keyboard to `hwnd` when it is the window in front and nothing has the focus; true when it had to. WHY: being in front is
+/// not having the keyboard. The dock's Start panel was seen in front with no focused window at all (OpenKey's log, 2026-12-23): it
+/// was on the screen and every key typed into its search went nowhere. A focus that any window of the thread holds is left alone.
+/// Call it on the thread that owns the window.
+pub fn keep_keyboard(hwnd: isize) -> bool {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // (the window that refused the focus last: said once, not at every look)
+    static REFUSED: AtomicIsize = AtomicIsize::new(0);
+    let h = HWND(hwnd as *mut _);
+    // SAFETY: plain calls on a window handle; one that is gone makes them fail.
+    unsafe {
+        if hwnd == 0 || !needs_keyboard(GetForegroundWindow() == h, !GetFocus().is_invalid()) {
+            return false;
+        }
+        let _ = SetFocus(Some(h));
+        if GetFocus() == h {
+            REFUSED.store(0, Ordering::Relaxed);
+            log::warn!("focus: {hwnd:#x} was in front without the keyboard; it has it again");
+            return true;
+        }
+    }
+    if REFUSED.swap(hwnd, Ordering::Relaxed) != hwnd {
+        log::warn!("focus: {hwnd:#x} is in front without the keyboard and could not be given it");
+    }
+    false
 }
 
 /// Whether `hwnd` is the window in front (has the keyboard).
@@ -571,5 +607,18 @@ pub fn hide(hwnd: isize) {
     use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
     unsafe {
         let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE);
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::needs_keyboard;
+
+    #[test]
+    fn only_a_window_in_front_with_no_focus_anywhere_asks_for_the_keyboard() {
+        assert!(needs_keyboard(true, false));
+        assert!(!needs_keyboard(true, true), "a focus a window of the thread holds is left alone");
+        assert!(!needs_keyboard(false, false), "never taken from the program in front");
+        assert!(!needs_keyboard(false, true));
     }
 }

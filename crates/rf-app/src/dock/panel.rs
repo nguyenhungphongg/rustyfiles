@@ -893,6 +893,10 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
     let keep = host::visible_glass_rect(kind, cx).unwrap_or_default();
     let fg = rf_win::dock::foreground_root();
     let front = fg == hwnd;
+    if front {
+        // (in front is not yet able to type: the search was seen on the screen with no window having the keyboard)
+        rf_win::window::keep_keyboard(hwnd);
+    }
     let down = geo::any_button_down();
     // A program that minimizes the panel's window (an assistant that puts every window away first) does not put the panel away:
     // the window is asked to come back (`stayup.rs`, like the islands and the desktop cover) and the watch goes on. When the
@@ -973,6 +977,9 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
         }
     }
     if geo::lost_foreground(hwnd, fg, been_front || front, opened_at.elapsed().as_millis() as u64) {
+        if !been_front {
+            log::warn!("dock: panel {} goes: it never got the keyboard ({fg:#x} kept it, an island: {})", open.0, host::is_island_window(fg, cx));
+        }
         close(CloseCause::ForegroundLost, cx);
         return false;
     }
